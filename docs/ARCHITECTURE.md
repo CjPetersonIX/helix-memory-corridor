@@ -37,6 +37,8 @@ handoffs are projections. Memory content does not grant execution authority.
 - Semantic models are opt-in. Generation-specific Chroma collections preserve
   the active and previous verified generation per corpus scope. After activation,
   older Helix-owned collections are pruned and reported in the index receipt.
+  Filtered visibility views share one separate, bounded track per scope, so
+  historical recall cannot displace the full-corpus rollback generation.
   The source snapshot, not a cached excerpt, supplies text. No MemPalace bridge
   is included.
 - RRF uses k=60. Importance and 180-day recency reranking are retained. Immediate

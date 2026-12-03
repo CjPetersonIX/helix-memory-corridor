@@ -188,9 +188,9 @@ def _temporal_arm(state, query, cap, reference):
     return out[:cap], "ok"
 
 
-def _semantic_arm(state, query, cap, *, memory_dir, categories, recursive, index_dir):
+def _semantic_arm(state, query, cap, *, memory_dir, categories, recursive, index_dir, visibility_view=False):
     from .semantic_index import SemanticIndex
-    index = SemanticIndex(index_dir=index_dir) if index_dir is not None else SemanticIndex()
+    index = SemanticIndex(index_dir=index_dir, visibility_view=visibility_view)
     # Explicit opt-in permits model loading.  A fresh generation is built before
     # querying; never query globally shared, stale embedding collections.
     index.build(documents=state["documents"], memory_dir=memory_dir, categories=categories, recursive=recursive)
@@ -236,7 +236,7 @@ def recall(query, division=None, top_k=10, per_arm_cap=25, dedup_mode=False, inc
             elif name == "temporal":
                 hits, status = _temporal_arm(state, query, per_arm_cap, moment)
             else:
-                hits, details = _semantic_arm(state, query, per_arm_cap, memory_dir=receipt["memory_dir"], categories=selected, recursive=recursive, index_dir=index_dir)
+                hits, details = _semantic_arm(state, query, per_arm_cap, memory_dir=receipt["memory_dir"], categories=selected, recursive=recursive, index_dir=index_dir, visibility_view=state is not source_state)
                 if details:
                     status = "degraded"
             # Trust relevance scores only.  Hydrate all source text and metadata

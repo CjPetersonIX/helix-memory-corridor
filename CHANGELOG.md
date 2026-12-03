@@ -7,7 +7,8 @@ All notable changes to the Helix Memory Corridor public release.
 - Bound Chroma semantic generations per corpus scope. After a successful
   activation, retire older Helix-owned collections while preserving the active
   and immediately previous verified generations. Failed activations do not
-  prune, and unrecognized collections are left alone.
+  prune, and unrecognized collections are left alone. Filtered recall uses a
+  separate bounded cache so it cannot replace the full-corpus rollback slot.
 - Cleanup deletes derived Chroma collections only, not source memories or
   backup generations. Deleting collections does not guarantee immediate
   compaction of existing SQLite storage.

@@ -23,7 +23,9 @@ _LOG = logging.getLogger(__name__)
 _GENERATION = re.compile(r"[0-9a-f]{64}")
 
 
-def _scope_id(scope):
+def _scope_id(scope, *, visibility_view=False):
+    if visibility_view:
+        scope = {"scope": scope, "purpose": "visibility-view"}
     return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()[:24]
 
 
@@ -37,8 +39,9 @@ def _is_generation(value):
 
 
 class SemanticIndex:
-    def __init__(self, model_name=MODEL_NAME, index_dir=None):
+    def __init__(self, model_name=MODEL_NAME, index_dir=None, *, visibility_view=False):
         self.model_name = model_name
+        self._visibility_view = visibility_view
         self.index_dir = os.fspath(index_dir or INDEX_DIR)
         self._model = None
         self._client = None
@@ -62,7 +65,7 @@ class SemanticIndex:
         return self._model
 
     def _get_client(self):
-        scope_id = _scope_id(self.scope)
+        scope_id = _scope_id(self.scope, visibility_view=self._visibility_view)
         path = os.path.join(self.index_dir, "chroma", scope_id)
         if self._client is None or (self._client_path is not None and self._client_path != path):
             import chromadb
@@ -148,7 +151,7 @@ class SemanticIndex:
         docs = normalize_documents(documents if documents is not None else collect_documents(**scope))
         fingerprint = corpus_fingerprint(docs, scope)
         generation = hashlib.sha256(f"{self.model_name}:{fingerprint}".encode()).hexdigest()
-        scope_id = _scope_id(scope)
+        scope_id = _scope_id(scope, visibility_view=self._visibility_view)
         activation = os.path.join(self.index_dir, f"semantic-{scope_id}.json")
         # Serialize cooperating builders from reading the predecessor through GC.
         with file_lock(activation + ".lock", timeout=120):
@@ -221,7 +224,7 @@ class SemanticIndex:
                 self.build(documents=current, **self._source_options)
         if not self._documents:
             return []
-        activation = os.path.join(self.index_dir, f"semantic-{_scope_id(self.scope)}.json")
+        activation = os.path.join(self.index_dir, f"semantic-{_scope_id(self.scope, visibility_view=self._visibility_view)}.json")
         with file_lock(activation + ".lock", timeout=120):
             record = self._read_activation(activation, self.scope)
             if record and self.generation not in (record["generation"],
