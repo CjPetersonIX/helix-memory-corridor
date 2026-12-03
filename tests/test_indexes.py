@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from helix_memory import bm25_index
+from helix_memory import bm25_index, semantic_index
 from helix_memory.bm25_index import BM25Index
 from helix_memory.collector import collect_documents
 from helix_memory.entity_graph import EntityGraph
@@ -189,7 +189,9 @@ class FakeModel:
 
 
 class FakeCollection:
-    def __init__(self):
+    def __init__(self, name, metadata):
+        self.name = name
+        self.metadata = metadata
         self.records = {}
 
     def upsert(self, ids, embeddings, documents, metadatas):
@@ -210,11 +212,23 @@ class FakeCollection:
 
 
 class FakeClient:
-    def __init__(self):
+    def __init__(self, return_names=False):
         self.collections = {}
+        self.return_names = return_names
+        self.deleted = []
 
     def get_or_create_collection(self, name, metadata):
-        return self.collections.setdefault(name, FakeCollection())
+        return self.collections.setdefault(name, FakeCollection(name, metadata))
+
+    def list_collections(self):
+        return list(self.collections if self.return_names else self.collections.values())
+
+    def get_collection(self, name):
+        return self.collections[name]
+
+    def delete_collection(self, name):
+        self.deleted.append(name)
+        del self.collections[name]
 
 
 def semantic(tmp_path, client=None):
@@ -242,6 +256,80 @@ def test_semantic_generation_refresh_keeps_old_collections(memory, tmp_path):
     assert fresh_hits[0].text == "silver replacement memory"
     assert all(name in idx._client.collections for name in old_collections)
     assert set(idx._collections.values()).isdisjoint(set(old_collections.values()))
+
+
+@pytest.mark.parametrize("return_names", [False, True])
+def test_semantic_prunes_retired_generations_after_activation(tmp_path, caplog, return_names):
+    client = FakeClient(return_names=return_names)
+    def build(text):
+        return semantic(tmp_path, client).build(documents=[
+            {"id": "a", "text": text, "category": "."},
+            {"id": "b", "text": text, "category": "other"},
+        ])
+
+    first = build("first copper")
+    old_names = set(client.collections)
+    second = build("second silver")
+    assert client.deleted == []
+    unrelated = "application-data"
+    client.get_or_create_collection(unrelated, {"generation": first.generation, "category": "."})
+    unknown = "hmc-do-not-recognize"
+    client.get_or_create_collection(unknown, {"generation": first.generation})
+    activation = next((tmp_path / "semantic").glob("semantic-*.json"))
+    delete = client.delete_collection
+    def verify_activation(name):
+        record = json.loads(activation.read_text())
+        assert record["previous_generation"] == second.generation
+        assert record["generation"] not in (first.generation, second.generation)
+        delete(name)
+    client.delete_collection = verify_activation
+    with caplog.at_level("INFO", logger="helix_memory.semantic_index"):
+        third = build("third copper")
+    assert set(client.deleted) == old_names
+    assert {item["name"] for item in third.retention_deleted} == old_names
+    assert all(name in caplog.text for name in old_names)
+    assert {x.metadata["generation"] for x in client.collections.values()
+            if x.name not in {unrelated, unknown}} == {second.generation, third.generation}
+    assert {unrelated, unknown} <= client.collections.keys()
+    assert first.search("copper", refresh_sources=False) == []
+    assert "retired" in first.diagnostics[-1]
+    assert second.search("silver", refresh_sources=False)
+    assert third.search("copper", refresh_sources=False)
+    assert build("third copper").generation == third.generation
+    assert json.loads(activation.read_text())["previous_generation"] == second.generation
+    assert set(client.deleted) == old_names
+
+
+@pytest.mark.parametrize("point", ["upsert", "activation"])
+def test_semantic_failed_build_cannot_activate_or_prune(tmp_path, monkeypatch, point):
+    client = FakeClient()
+    def build(text):
+        return semantic(tmp_path, client).build(documents=[{"id": "a", "text": text, "category": "."}])
+    build("one copper")
+    build("two silver")
+    activation = next((tmp_path / "semantic").glob("semantic-*.json"))
+    before = activation.read_bytes()
+    def fail(*args, **kwargs):
+        raise RuntimeError("injected failure")
+    if point == "upsert":
+        monkeypatch.setattr(FakeCollection, "upsert", fail)
+    else:
+        monkeypatch.setattr(semantic_index, "atomic_write_json", fail)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        build("three copper")
+    assert activation.read_bytes() == before
+    assert client.deleted == []
+
+
+def test_semantic_does_not_prune_without_verified_predecessor(tmp_path):
+    client = FakeClient()
+    first = semantic(tmp_path, client).build(documents=[{"id": "x", "text": "copper", "category": "."}])
+    activation = next((tmp_path / "semantic").glob("semantic-*.json"))
+    activation.write_text('{"generation": "unverified"}')
+    second = semantic(tmp_path, client).build(documents=[{"id": "x", "text": "silver", "category": "."}])
+    assert second.generation != first.generation
+    assert client.deleted == []
+    assert json.loads(activation.read_text())["previous_generation"] is None
 
 
 def test_semantic_can_search_one_explicitly_frozen_snapshot(memory, tmp_path):
@@ -308,3 +396,26 @@ def test_fusion_prefers_newer_text_and_metadata_over_semantic_first(fuse):
     hit = fuse([[old], [new], [], []])[0]
     assert hit.text == "current text" and hit.metadata == new.metadata
     assert hit.arm_scores.semantic == old.score and hit.arm_scores.keyword == new.score
+
+
+def test_semantic_retention_with_persistent_chroma(tmp_path):
+    chromadb = pytest.importorskip("chromadb")
+    index_dir = tmp_path / "index"
+    def build(text):
+        index = SemanticIndex(index_dir=index_dir)
+        index._model = FakeModel()  # Real storage and vectors; no model download.
+        return index.build(documents=[{"id": "a", "text": text, "category": "."}])
+
+    first = build("old copper")
+    second = build("previous silver")
+    third = build("current copper")
+    client = third._get_client()
+    names = [item if isinstance(item, str) else item.name for item in client.list_collections()]
+    assert chromadb.__version__
+    assert set(names) == {
+        semantic_index._collection_name(second.generation, "."),
+        semantic_index._collection_name(third.generation, "."),
+    }
+    assert first.search("copper", refresh_sources=False) == []
+    assert second.search("silver", refresh_sources=False)[0].text == "previous silver"
+    assert third.search("copper", refresh_sources=False)[0].text == "current copper"

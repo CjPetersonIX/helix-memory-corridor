@@ -35,8 +35,10 @@ handoffs are projections. Memory content does not grant execution authority.
 - Time windows score dated candidates; exact validity and recency use full
   timestamps. A time-only query is not a semantic proof of relevance.
 - Semantic models are opt-in. Generation-specific Chroma collections preserve
-  old derived state; the source snapshot, not a cached excerpt, supplies text.
-  No MemPalace bridge is included.
+  the active and previous verified generation per corpus scope. After activation,
+  older Helix-owned collections are pruned and reported in the index receipt.
+  The source snapshot, not a cached excerpt, supplies text. No MemPalace bridge
+  is included.
 - RRF uses k=60. Importance and 180-day recency reranking are retained. Immediate
   recovery uses latest events rather than relying on a small relevance boost.
 - Missing roots/scopes and failed arms have explicit health diagnostics. An
