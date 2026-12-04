@@ -89,6 +89,30 @@ class SemanticIndex:
             )
         return self._collections[category]
 
+    def _rebind_collection(self, category):
+        # A content hash can reappear after pruning. Resolve the current Chroma
+        # collection ID under the same scope lock used by activation and GC.
+        name = _collection_name(self.generation, category)
+        self._collections.pop(category, None)
+        try:
+            collection = self._get_client().get_collection(name=name)
+        except KeyError:
+            return None
+        except Exception as error:
+            from chromadb import errors
+
+            missing = tuple(kind for label in ("NotFoundError", "InvalidCollectionException")
+                            if isinstance((kind := getattr(errors, label, None)), type))
+            if isinstance(error, missing):
+                return None
+            raise
+        expected = {"generation": self.generation, "category": category, "model": self.model_name}
+        metadata = getattr(collection, "metadata", None)
+        if not isinstance(metadata, dict) or any(metadata.get(k) != v for k, v in expected.items()):
+            raise RuntimeError(f"Semantic collection metadata does not match activation: {name}")
+        self._collections[category] = collection
+        return collection
+
     def _read_activation(self, path, scope):
         try:
             with open(path, encoding="utf-8") as record:
@@ -159,8 +183,10 @@ class SemanticIndex:
             old = self._read_activation(activation, scope)
             if (self._built and generation == self.generation and old is not None
                     and old["generation"] == generation):
-                self._source_options = source_options
-                return self
+                cached_categories = sorted({doc["category"] for doc in self._documents})
+                if all(self._rebind_collection(cat) is not None for cat in cached_categories):
+                    self._source_options = source_options
+                    return self
             previous = None
             if old is not None:
                 # A repeated activation must not replace its rollback generation
@@ -216,6 +242,7 @@ class SemanticIndex:
         selected = category if category is not None else division
         if top_n <= 0 or not query.strip():
             return []
+        self.diagnostics.clear()
         if not self._built:
             self.build()
         elif refresh_sources and self._source_options is not None:
@@ -241,7 +268,7 @@ class SemanticIndex:
         categories = [selected] if selected in available else ([] if selected is not None else available)
         out = []
         for cat in categories:
-            collection = self._collections.get(cat)
+            collection = self._rebind_collection(cat)
             if collection is None:
                 # Never auto-create a missing collection during retrieval.
                 self.diagnostics.append(f"Missing active semantic collection: {cat}")

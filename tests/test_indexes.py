@@ -419,3 +419,57 @@ def test_semantic_retention_with_persistent_chroma(tmp_path):
     assert first.search("copper", refresh_sources=False) == []
     assert second.search("silver", refresh_sources=False)[0].text == "previous silver"
     assert third.search("copper", refresh_sources=False)[0].text == "current copper"
+
+
+def test_semantic_rebinds_held_reader_after_generation_is_recreated(tmp_path):
+    pytest.importorskip("chromadb")
+
+    def docs(text):
+        return [{"id": "a", "text": text, "category": "."}]
+
+    def index():
+        reader = SemanticIndex(index_dir=tmp_path)
+        reader._model = FakeModel()
+        return reader
+
+    a_docs = docs("original copper")
+    held_search = index().build(documents=a_docs)
+    held_build = index().build(documents=a_docs)
+    first_collection = held_search._collections["."].id
+    index().build(documents=docs("next silver"))
+    c = index().build(documents=docs("third copper"))
+    assert held_search.search("copper", refresh_sources=False) == []
+    recreated = index().build(documents=a_docs)
+    assert recreated.generation == held_search.generation
+    assert recreated._collections["."].id != first_collection
+    assert held_search.search("copper", refresh_sources=False)[0].text == "original copper"
+    assert held_search._collections["."].id == recreated._collections["."].id
+    assert held_search.diagnostics == []
+    assert held_build.build(documents=a_docs)._collections["."].id == recreated._collections["."].id
+    assert held_build.search("copper", refresh_sources=False)[0].text == "original copper"
+    assert {col.metadata["generation"] for col in recreated._get_client().list_collections()} == {
+        c.generation, recreated.generation,
+    }
+
+
+def test_semantic_legacy_activation_waits_for_distinct_verified_predecessor(tmp_path):
+    client = FakeClient()
+
+    def build(text):
+        return semantic(tmp_path, client).build(documents=[
+            {"id": "a", "text": text, "category": "."},
+        ])
+
+    a = build("old copper")
+    b = build("current silver")
+    activation = next((tmp_path / "semantic").glob("semantic-*.json"))
+    record = json.loads(activation.read_text())
+    del record["previous_generation"]
+    activation.write_text(json.dumps(record))
+    assert build("current silver").generation == b.generation
+    assert client.deleted == []
+    c = build("next copper")
+    assert {col.metadata["generation"] for col in client.collections.values()} == {
+        b.generation, c.generation,
+    }
+    assert client.deleted == [semantic_index._collection_name(a.generation, ".")]

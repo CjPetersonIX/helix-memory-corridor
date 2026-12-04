@@ -9,6 +9,9 @@ All notable changes to the Helix Memory Corridor public release.
   and immediately previous verified generations. Failed activations do not
   prune, and unrecognized collections are left alone. Filtered recall uses a
   separate bounded cache so it cannot replace the full-corpus rollback slot.
+  Readers refresh collection handles if identical content is indexed again.
+  An unchanged legacy activation without a verified rollback generation waits
+  for a distinct successful build before deleting anything.
 - Cleanup deletes derived Chroma collections only, not source memories or
   backup generations. Deleting collections does not guarantee immediate
   compaction of existing SQLite storage.
