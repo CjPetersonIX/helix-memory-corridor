@@ -188,9 +188,9 @@ def _temporal_arm(state, query, cap, reference):
     return out[:cap], "ok"
 
 
-def _semantic_arm(state, query, cap, *, memory_dir, categories, recursive, index_dir):
+def _semantic_arm(state, query, cap, *, memory_dir, categories, recursive, index_dir, visibility_view=False):
     from .semantic_index import SemanticIndex
-    index = SemanticIndex(index_dir=index_dir) if index_dir is not None else SemanticIndex()
+    index = SemanticIndex(index_dir=index_dir, visibility_view=visibility_view)
     # Explicit opt-in permits model loading.  A fresh generation is built before
     # querying; never query globally shared, stale embedding collections.
     index.build(documents=state["documents"], memory_dir=memory_dir, categories=categories, recursive=recursive)
@@ -236,7 +236,7 @@ def recall(query, division=None, top_k=10, per_arm_cap=25, dedup_mode=False, inc
             elif name == "temporal":
                 hits, status = _temporal_arm(state, query, per_arm_cap, moment)
             else:
-                hits, details = _semantic_arm(state, query, per_arm_cap, memory_dir=receipt["memory_dir"], categories=selected, recursive=recursive, index_dir=index_dir)
+                hits, details = _semantic_arm(state, query, per_arm_cap, memory_dir=receipt["memory_dir"], categories=selected, recursive=recursive, index_dir=index_dir, visibility_view=state is not source_state)
                 if details:
                     status = "degraded"
             # Trust relevance scores only.  Hydrate all source text and metadata
@@ -299,8 +299,8 @@ def latest_events(memory_dir=None, task_id=None, categories=None, limit=10, as_o
 def rebuild_all(memory_dir=None, categories=None, include_semantic=False, *, divisions=None, category=None, division=None, recursive=True, index_dir=None):
     """Build current source-generation indexes with explicit, separated options.
 
-    No deletion or source mutation occurs.  Semantic models are opt-in.  Derived
-    caches remain corpus-scoped; source documents are always reread at recall.
+    Source documents and backups are not changed. Optional semantic builds prune
+    retired derived Chroma collections per corpus scope.
     """
     selected = _selection(categories, divisions, category, division)
     state, receipt = _source_snapshot(memory_dir, selected, recursive)
@@ -335,6 +335,7 @@ def rebuild_all(memory_dir=None, categories=None, include_semantic=False, *, div
             semantic = SemanticIndex(index_dir=index_dir) if index_dir is not None else SemanticIndex()
             semantic.build(documents=state["documents"], memory_dir=receipt["memory_dir"], categories=selected, recursive=recursive)
             stats["semantic"] = "built"
+            stats["semantic_pruned_collections"] = semantic.retention_deleted
         except Exception as exc:
             stats["semantic"] = f"unavailable: {type(exc).__name__}: {exc}"
     return stats
