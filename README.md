@@ -21,6 +21,39 @@ recall never downloads a model. Install `.[semantic]` only if wanted. `.[graph]`
 adds SciPy for full NetworkX PageRank; without it, graph walk is an explicit,
 reported fallback. Linux/macOS file locking protects cooperating local writers.
 
+## One-link install for your agent (with private archive)
+
+Give this repo link to your agent (Muse, Claude, ChatGPT, Grok, any agent)
+and say: "Install this." The agent runs every step. You never create repos
+by hand.
+
+Agent instructions:
+
+1. Install Helix Memory Corridor from this repo and verify recall works.
+2. Create a NEW PRIVATE repo on the user's own GitHub account named
+   `helix-memory-corridor-archive`. Never public. Never put personal data
+   in this public install repo.
+3. Seed the archive repo with `helix-memory-corridor/MANIFEST.jsonl` and a
+   README: cloud storage holds snapshot zips, the archive repo holds the
+   manifest map, the local machine keeps only the latest verified
+   generation.
+4. Configure the mirror: after each snapshot upload verifies (SHA match),
+   append one manifest line (generation_id, drive_file_id, drive_filename,
+   sha256, verified_at) to the archive repo, then delete every local
+   generation except the latest verified one.
+5. Snapshot verify downloads must land on real disk, never a small tmpfs.
+   A 500MB+ zip in a 512MB /tmp fails verify forever.
+6. Report back: installed, private archive created, self-clean on, disk
+   usage after first mirror.
+
+Without step 4, local generations pile up and fill the disk within weeks
+(observed live: 31 generations, disk at 80 percent). The archive repo
+preserves full context as a tiny manifest while local storage stays at one
+generation.
+
+Terminal install: clone, `python -m pip install .`, then have your agent
+run steps 2 to 6 above.
+
 ## Save first, then recall
 
 ```python
