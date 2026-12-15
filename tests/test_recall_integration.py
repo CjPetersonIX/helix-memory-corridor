@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from helix_memory.fusion import RetrievalResult
 
 recall_module = importlib.import_module("helix_memory.recall")
@@ -221,6 +223,44 @@ class RecallIntegrationTests(unittest.TestCase):
         for eligible_ids in seen.values():
             self.assertIn("eligible", eligible_ids)
             self.assertNotIn("future", eligible_ids)
+
+    def test_historical_semantic_recall_does_not_rotate_full_corpus_retention(self):
+        pytest.importorskip("chromadb")
+        from helix_memory.semantic_index import SemanticIndex
+        class Model:
+            def encode(self, texts, show_progress_bar=False):
+                return [[float(text.count("saffron")), 1.0] for text in texts]
+
+        index_dir = self.root / ".derived-index"
+        self.event("00-system/first.md", "first", "saffron first")
+        self.event("00-system/second.md", "second", "saffron second",
+                   timestamp="2026-10-18T11:00:00Z")
+        self.event("00-system/third.md", "third", "saffron third",
+                   timestamp="2026-10-18T12:00:00Z")
+        with patch.object(SemanticIndex, "_get_model", return_value=Model()):
+            stats = recall_module.rebuild_all(memory_dir=self.root, index_dir=index_dir,
+                                             include_semantic=True)
+            self.assertEqual(stats["semantic"], "built")
+            self.event("00-system/latest.md", "latest", "saffron fourth",
+                       timestamp="2026-10-18T13:00:00Z")
+            stats = recall_module.rebuild_all(memory_dir=self.root, index_dir=index_dir,
+                                             include_semantic=True)
+            self.assertEqual(stats["semantic"], "built")
+            active_path, = index_dir.glob("semantic-*.json")
+            full_record = active_path.read_bytes()
+            self.assertIsNotNone(json.loads(full_record)["previous_generation"])
+            for hour in (10, 11, 12):
+                result = self.recall("saffron", as_of=f"2026-10-18T{hour}:15:00Z",
+                                     include_semantic=True, index_dir=index_dir,
+                                     return_diagnostics=True)
+                self.assertEqual(result["diagnostics"]["arms"]["semantic"]["status"], "ok")
+                self.assertGreater(result["diagnostics"]["arms"]["semantic"]["hits"], 0)
+            self.assertEqual(active_path.read_bytes(), full_record)
+            self.assertEqual(len(list(index_dir.glob("semantic-*.json"))), 2)
+            full = SemanticIndex(index_dir=index_dir).build(memory_dir=self.root)
+            generations = {col.metadata["generation"] for col in full._get_client().list_collections()}
+            record = json.loads(full_record)
+            self.assertEqual(generations, {record["generation"], record["previous_generation"]})
 
     def test_degraded_arms_report_health_with_no_matching_candidates(self):
         with patch.object(recall_module, "_bm25_arm", side_effect=RuntimeError("keyword down")), patch.object(recall_module, "_graph_arm", side_effect=RuntimeError("graph down")), patch.object(recall_module, "_temporal_arm", side_effect=RuntimeError("temporal down")):
